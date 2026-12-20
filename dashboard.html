@@ -1,0 +1,114 @@
+<!doctype html>
+<html lang="th">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Dashboard บรรจุเม็ดพลาสติก</title>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Thai:wght@400;600&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light;--bg:#e9eef0;--panel:#fff;--ink:#16252b;--mute:#5b6d75;--line:#c9d4d9;--blue:#0b6e99;--on:#177245;--stop:#b3372f}
+@media(prefers-color-scheme:dark){:root{color-scheme:dark;--bg:#0f191d;--panel:#18262c;--ink:#e6eef0;--mute:#9ab0b8;--line:#30434b;--blue:#4bb3dc;--on:#54c98c;--stop:#f0857c}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font-family:"IBM Plex Sans Thai",sans-serif;line-height:1.5}
+main{max-width:760px;margin:auto;padding:16px;display:grid;gap:14px}
+h1{font-size:1.3rem;margin:0}
+section,details{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:16px}
+.count{font-size:5rem;font-weight:600;line-height:1;font-variant-numeric:tabular-nums}
+.count small{font-size:1.5rem;color:var(--mute);font-weight:400}
+progress{width:100%;height:14px;accent-color:var(--blue)}
+ol{list-style:none;padding:0;margin:0;display:grid;grid-template-columns:repeat(auto-fit,minmax(110px,1fr));gap:4px}
+ol li{padding:8px;text-align:center;border-bottom:5px solid var(--line);color:var(--mute)}
+ol li.now{border-color:var(--blue);color:var(--ink);font-weight:600}
+.row{display:flex;flex-wrap:wrap;gap:10px;align-items:end}
+.lamp::before{content:"";display:inline-block;width:12px;height:12px;border-radius:50%;background:var(--line);margin-right:6px}
+.lamp.on::before{background:var(--on)}
+button,input{font:inherit;border-radius:6px;border:1px solid var(--line);padding:9px 14px;background:var(--panel);color:var(--ink)}
+button{cursor:pointer;font-weight:600;border-color:currentColor}
+button:disabled{opacity:.4;cursor:default}
+label{display:grid;font-size:.9rem;color:var(--mute);flex:1;min-width:150px}
+#start{color:var(--on)}#stop{color:var(--stop)}
+summary{cursor:pointer;font-weight:600}
+</style>
+</head>
+<body>
+<main>
+<h1>เครื่องบรรจุเม็ดพลาสติก</h1>
+<div class="row" role="status"><span class="lamp" id="lBroker">Broker</span><span class="lamp" id="lDev">ESP32</span><span id="msg">กรอกข้อมูลการเชื่อมต่อด้านล่าง</span></div>
+
+<section>
+<div class="count"><span id="count">–</span> <small>/ <span id="target">–</span> กระปุก</small></div>
+<progress id="prog" value="0" max="1"></progress>
+</section>
+
+<section>
+<ol id="steps">
+<li data-s="IDLE">หยุด</li><li data-s="MOVING">สายพานเดิน</li><li data-s="FILLING">กำลังบรรจุ</li><li data-s="LEAVING">ส่งกระปุกออก</li><li data-s="DONE">ครบเป้า</li>
+</ol>
+<p class="row"><span class="lamp" id="ir">IR พบกระปุก</span><span class="lamp" id="servo">ช่องปล่อยเม็ดเปิด</span><span class="lamp" id="conveyor">สายพานทำงาน</span></p>
+<div class="row"><button id="start" data-cmd="start">เริ่มทำงาน</button><button id="stop" data-cmd="stop">หยุด</button><button data-cmd="reset">รีเซ็ตจำนวน</button></div>
+</section>
+
+<section class="row">
+<label>เวลาบรรจุ (วินาที)<input id="fill" type="number" min="0.2" max="30" step="0.1" value="2"></label>
+<label>เป้าจำนวน (กระปุก)<input id="goal" type="number" min="1" max="9999" value="10"></label>
+<button id="save">บันทึกค่า</button>
+</section>
+
+<details open id="conn">
+<summary>การเชื่อมต่อ HiveMQ Cloud</summary>
+<div class="row">
+<label>Cluster URL<input id="host" placeholder="xxxx.s1.eu.hivemq.cloud"></label>
+<label>Username<input id="user" autocomplete="username"></label>
+<label>Password<input id="pass" type="password" autocomplete="current-password"></label>
+<label>รหัสเครื่อง<input id="dev" value="filler01"></label>
+<button id="go">เชื่อมต่อ</button>
+</div>
+</details>
+</main>
+<script src="https://cdn.jsdelivr.net/npm/mqtt@5.10.1/dist/mqtt.min.js"></script>
+<script>
+const $=id=>document.getElementById(id);
+let client,base,online=false,dirty=false,last=0;
+const keys=['host','user','dev'];
+keys.forEach(k=>{try{$(k).value=localStorage.getItem(k)||$(k).value}catch(e){}});
+function ready(){return client&&client.connected&&online}
+function refresh(){
+  $('lBroker').classList.toggle('on',!!(client&&client.connected));
+  $('lDev').classList.toggle('on',!!ready());
+  document.querySelectorAll('[data-cmd],#save').forEach(b=>b.disabled=!ready());
+}
+function send(o){if(ready()){client.publish(base+'/cmd',JSON.stringify(o),{qos:1});$('msg').textContent='ส่งคำสั่งแล้ว'}}
+$('go').onclick=()=>{
+  const host=$('host').value.trim().replace(/^\w+:\/\//,'').replace(/[:\/].*$/,'');
+  if(!host){$('msg').textContent='กรุณากรอก Cluster URL';return}
+  keys.forEach(k=>{try{localStorage.setItem(k,$(k).value)}catch(e){}});
+  if(client)client.end(true);
+  online=false;last=0;base='pellet/'+$('dev').value.trim();
+  $('msg').textContent='กำลังเชื่อมต่อ…';
+  client=mqtt.connect('wss://'+host+':8884/mqtt',{username:$('user').value,password:$('pass').value});
+  client.on('connect',()=>{client.subscribe([base+'/status',base+'/online']);$('msg').textContent='เชื่อมต่อแล้ว รอข้อมูลจาก ESP32';$('conn').open=false;refresh()});
+  client.on('close',()=>{online=false;refresh()});
+  client.on('error',e=>{$('msg').textContent='เชื่อมต่อไม่ได้: '+e.message+' (ตรวจ URL และรหัสผ่าน)'});
+  client.on('message',(topic,data)=>{
+    if(topic.endsWith('/online')){online=data.toString()==='1';$('msg').textContent=online?'ESP32 ออนไลน์':'ESP32 ออฟไลน์ ตรวจไฟและ WiFi';refresh();return}
+    let s;try{s=JSON.parse(data)}catch(e){return}
+    last=Date.now();
+    $('count').textContent=s.count;$('target').textContent=s.target;
+    $('prog').max=s.target;$('prog').value=s.count;
+    document.querySelectorAll('#steps li').forEach(li=>li.classList.toggle('now',li.dataset.s===s.state));
+    ['ir','servo','conveyor'].forEach(k=>$(k).classList.toggle('on',!!s[k]));
+    if(!dirty){$('fill').value=s.fillMs/1000;$('goal').value=s.target}
+    else if(s.fillMs===Math.round($('fill').value*1000)&&s.target===+$('goal').value)dirty=false;
+    refresh();
+  });
+};
+document.querySelectorAll('[data-cmd]').forEach(b=>b.onclick=()=>send({cmd:b.dataset.cmd}));
+$('fill').oninput=$('goal').oninput=()=>dirty=true;
+$('save').onclick=()=>{
+  if(!$('fill').checkValidity()||!$('goal').checkValidity()||!$('fill').value||!$('goal').value){$('msg').textContent='เวลา 0.2–30 วินาที และเป้า 1–9999';return}
+  send({cmd:'set',fillMs:Math.round($('fill').value*1000),target:+$('goal').value});
+};
+refresh();
+</script>
+</body>
+</html>
